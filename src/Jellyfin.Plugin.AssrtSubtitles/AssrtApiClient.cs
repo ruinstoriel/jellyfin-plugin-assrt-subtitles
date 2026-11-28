@@ -63,6 +63,12 @@ public class AssrtApiClient
     {
         var client = _httpClientFactory.CreateClient(PluginServiceRegistrator.HttpClientName);
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            // 文件直链不含 token，可以安全记录；493 = assrt onthefly 服务端解压故障
+            _logger.LogWarning("assrt file download from {Url} failed with status {StatusCode}", url, (int)response.StatusCode);
+        }
+
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }

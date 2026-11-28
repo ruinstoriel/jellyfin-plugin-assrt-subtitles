@@ -20,4 +20,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Configuration\configPage.html" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Jellyfin.Plugin.AssrtSubtitles.Tests" />
+  </ItemGroup>
 </Project>

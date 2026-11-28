@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -234,7 +235,26 @@ public class AssrtSubtitleProvider : ISubtitleProvider
             throw new FileNotFoundException($"Subtitle {subtitleId} does not expose downloadable files.");
         }
 
-        var data = await _apiClient.DownloadAsync(file.Url, cancellationToken).ConfigureAwait(false);
+        byte[] data;
+        try
+        {
+            data = await _apiClient.DownloadAsync(file.Url, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            // assrt 的 onthefly 单文件直链对部分字幕会 302 跳到错误页并返回 493（服务端解压故障），
+            // 而整包 /download 直链一直可用，因此失败时回退到整包，下载后在本地解压。
+            var fallback = SelectPackageFallback(detail, file);
+            if (fallback is null)
+            {
+                throw;
+            }
+
+            _logger.LogWarning(ex, "Downloading {FileName} from {FileUrl} failed with {StatusCode}; falling back to package {PackageUrl} for subtitle {SubtitleId}", file.FileName, file.Url, ex.StatusCode, fallback.Url, subtitleId);
+            file = fallback;
+            data = await _apiClient.DownloadAsync(fallback.Url!, cancellationToken).ConfigureAwait(false);
+        }
+
         _logger.LogInformation("Downloaded  subtitle file {FileName} ({FileSize} bytes) for subtitle id {SubtitleId} from {FileUrl}", file.FileName, data.Length, subtitleId, file.Url);
         var extension = GetExtension(file.FileName);
 
@@ -580,6 +600,48 @@ public class AssrtSubtitleProvider : ISubtitleProvider
             .OrderByDescending(f => ScoreFile(f, preferredLanguages, request))
             .ThenBy(f => f.FileName, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Builds a fallback entry that downloads the whole assrt package instead of the failed per-file link.
+    /// assrt's onthefly single-file links sometimes answer HTTP 493 while the package link stays usable.
+    /// Returns null when there is no distinct package URL to fall back to.
+    /// </summary>
+    internal static AssrtFileEntry? SelectPackageFallback(AssrtSubtitleEntry detail, AssrtFileEntry failedFile)
+    {
+        var packageUrl = detail.Url;
+        if (string.IsNullOrWhiteSpace(packageUrl) ||
+            string.Equals(packageUrl, failedFile.Url, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return new AssrtFileEntry
+        {
+            Url = packageUrl,
+            FileName = ResolvePackageFileName(detail, packageUrl)
+        };
+    }
+
+    private static string ResolvePackageFileName(AssrtSubtitleEntry detail, string packageUrl)
+    {
+        // 整包永远是压缩包：优先用 filename，缺扩展名时从 URL（/download/<id>/<filename>）解析，
+        // 实在解析不出就按 .zip 处理走解压分支（ArchiveFactory 按文件头识别真实格式）。
+        if (!string.IsNullOrWhiteSpace(detail.FileName) && !string.IsNullOrWhiteSpace(Path.GetExtension(detail.FileName)))
+        {
+            return detail.FileName;
+        }
+
+        if (Uri.TryCreate(packageUrl, UriKind.Absolute, out var uri))
+        {
+            var fromUrl = Uri.UnescapeDataString(Path.GetFileName(uri.AbsolutePath));
+            if (!string.IsNullOrWhiteSpace(fromUrl) && !string.IsNullOrWhiteSpace(Path.GetExtension(fromUrl)))
+            {
+                return fromUrl;
+            }
+        }
+
+        return $"assrt-{detail.Id}.zip";
     }
 
     private  int ScoreFile(AssrtFileEntry file, IReadOnlyList<string> preferredLanguages, SubtitleSearchRequest? request)
