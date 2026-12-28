@@ -21,7 +21,6 @@ using Microsoft.Extensions.Logging;
 using SharpCompress.Archives;
 using SharpCompress.Common;
 using Microsoft.Extensions.Caching.Memory;
-using ZstdSharp.Unsafe;
 namespace Jellyfin.Plugin.AssrtSubtitles;
 
 /// <summary>
@@ -727,7 +726,7 @@ public class AssrtSubtitleProvider : ISubtitleProvider
 
     private  (MemoryStream? Stream, string? Format) ExtractFromArchive(byte[] data, IReadOnlyList<string> preferredLanguages, SubtitleSearchRequest? request)
     {
-        using var archive = ArchiveFactory.Open(new MemoryStream(data));
+        using var archive = ArchiveFactory.OpenArchive(new MemoryStream(data));
         var entries = archive.Entries.Where(entry => !entry.IsDirectory).ToList();
         if (entries.Count == 0)
         {
@@ -740,7 +739,11 @@ public class AssrtSubtitleProvider : ISubtitleProvider
             .First();
 
         var output = new MemoryStream();
-        selected.WriteTo(output);
+        using (var entryStream = selected.OpenEntryStream())
+        {
+            entryStream.CopyTo(output);
+        }
+
         output.Position = 0;
         return (output, NormalizeFormatFromExtension(GetExtension(selected.Key)));
     }

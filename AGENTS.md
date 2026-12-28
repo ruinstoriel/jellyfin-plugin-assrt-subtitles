@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Jellyfin plugin that fetches subtitles from assrt.net. Two projects: the plugin itself (`src/Jellyfin.Plugin.AssrtSubtitles`, `net9.0`) and xunit tests (`Jellyfin.Plugin.AssrtSubtitles.Tests`, `net10.0`). `global.json` pins the .NET 10 SDK (10.0.300, `latestMajor`).
+Jellyfin plugin that fetches subtitles from assrt.net. Two projects: the plugin itself (`src/Jellyfin.Plugin.AssrtSubtitles`) and xunit tests (`Jellyfin.Plugin.AssrtSubtitles.Tests`), both `net10.0` and both against Jellyfin 12.4.0 packages. `global.json` pins the .NET 10 SDK (10.0.400, `latestFeature`).
 
 ## Commands
 
@@ -11,13 +11,13 @@ dotnet publish src/Jellyfin.Plugin.AssrtSubtitles/Jellyfin.Plugin.AssrtSubtitles
 ```
 
 - Main project has `ImplicitUsings` disabled and XML doc comments on public members; tests have implicit usings on. Match this per-project.
-- CI does NOT run tests (restore/build/publish only) and installs the .NET 9 SDK. Tests need the .NET 10 SDK locally.
+- CI does NOT run tests (restore/build/publish only) and installs the .NET 10 SDK; everything (build + tests) needs the .NET 10 SDK.
 - No linter/analyzer gate; the build has 2 pre-existing CS8600 warnings in `AssrtSubtitleProvider.cs` — don't chase them.
 
 ## Release workflow (tag-driven, do not hand-edit manifest.json)
 
 Releases happen by pushing a tag matching the plugin version (e.g. `0.1.14.14`). CI (`.github/workflows/ci.yml`) then:
-1. Zips `Jellyfin.Plugin.AssrtSubtitles.dll` + `.deps.json` + the third-party runtime deps `SharpCompress.dll` and `ZstdSharp.dll` into `assrt-subtitles-plugin.zip` (the config page is an embedded resource in the DLL).
+1. Zips `Jellyfin.Plugin.AssrtSubtitles.dll` + `.deps.json` + `SharpCompress.dll` into `assrt-subtitles-plugin.zip` (the config page is an embedded resource in the DLL). SharpCompress ≥0.51 has zstd built in, so `ZstdSharp.dll` is no longer a dependency and must not be copied.
 2. Computes the zip MD5, builds a new manifest version entry from the **tag name** (version), **last commit message** (changelog), and prepends it to root `manifest.json`.
 3. Deploys that manifest to `gh-pages`, uploads the artifact, and creates a GitHub Release.
 
@@ -59,5 +59,5 @@ git commit -m "搜索结果排序改为 JEV 模型优先" -m "- 新增 TypeSafeA
 - `PluginConfiguration.cs` ships a prefilled dev API token and defaults `PreferredLanguages` to `["zho"]`. Treat tokens as secrets: never log the token; `GetApiToken()` returns null on blank, which silently skips search.
 - Code comments are predominantly Chinese — keep that convention.
 - Config page lives as an embedded resource; after changing it you must rebuild (no separate static file is shipped).
-- Plugin assemblies load in a per-plugin `AssemblyLoadContext` backed by `AssemblyDependencyResolver` on the plugin `.deps.json`; the resolver only looks inside the plugin folder, so **every non-Jellyfin NuGet dependency must be copied into the zip** (currently `SharpCompress.dll` + `ZstdSharp.dll`). Only ship deps the server doesn't already provide — never the `MediaBrowser.*` / `Jellyfin.*` / `Microsoft.*` shared assemblies.
+- Plugin assemblies load in a per-plugin `AssemblyLoadContext` backed by `AssemblyDependencyResolver` on the plugin `.deps.json`; the resolver only looks inside the plugin folder, so **every non-Jellyfin NuGet dependency must be copied into the zip** (currently only `SharpCompress.dll`; SharpCompress ≥0.51 embeds zstd, no `ZstdSharp.dll`). Only ship deps the server doesn't already provide — never the `MediaBrowser.*` / `Jellyfin.*` / `Microsoft.*` shared assemblies.
 - Only the two tests in `AssrtFilelistConverterTests.cs` are meaningful; `UnitTest1.cs` is an empty placeholder.
