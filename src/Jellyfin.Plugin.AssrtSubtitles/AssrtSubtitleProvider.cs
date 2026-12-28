@@ -31,33 +31,6 @@ public class AssrtSubtitleProvider : ISubtitleProvider
     private static readonly HashSet<string> SubtitleExtensions = new(StringComparer.OrdinalIgnoreCase) { ".srt", ".ass", ".ssa", ".sub", ".vtt" };
     private static readonly HashSet<string> ArchiveExtensions = new(StringComparer.OrdinalIgnoreCase) { ".zip", ".rar", ".7z" };
 
-    private static readonly Dictionary<string, string> LanguageKeyMap = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["langeng"] = "eng",
-        ["langen"] = "eng",
-        ["langzho"] = "zho",
-        ["langchi"] = "zho",
-        ["langchs"] = "zho",
-        ["langcht"] = "zho",
-        ["langdou"] = "zho",
-        ["langkor"] = "kor",
-        ["langjpn"] = "jpn",
-        ["langjap"] = "jpn",
-        ["langfre"] = "fra",
-        ["langfra"] = "fra",
-        ["langspa"] = "spa",
-        ["langpor"] = "por",
-        ["langpol"] = "pol",
-        ["langdut"] = "nld",
-        ["langger"] = "deu",
-        ["langdeu"] = "deu",
-        ["langita"] = "ita",
-        ["langrus"] = "rus",
-        ["langtha"] = "tha",
-        ["langvie"] = "vie",
-        ["langukr"] = "ukr"
-    };
-
     private readonly IMemoryCache _queryCache = new MemoryCache(new MemoryCacheOptions());
 
     /// <summary>
@@ -154,11 +127,8 @@ public class AssrtSubtitleProvider : ISubtitleProvider
             }
         }
 
-        // 兜底：未配置 TypeSafe token 或 JEV 请求失败时，沿用“上传年份最接近”的排序
-        return entries
-            .OrderBy(entry => JevRanker.UploadYearDistance(entry, year))
-            .ThenBy(entry => entry.Id)
-            .ToList();
+        // 兜底：未配置 TypeSafe token 或 JEV 请求失败时，先按喜好语言（简中保证、中英双语优先），再按上传年份最接近
+        return JevRanker.Order(entries, null, null, year, BuildPreferredLanguageList(request));
     }
 
     private async Task<IReadOnlyList<AssrtSubtitleEntry>?> TryRankWithJevAsync(IReadOnlyList<AssrtSubtitleEntry> entries, SubtitleSearchRequest request, int year, CancellationToken cancellationToken)
@@ -200,7 +170,7 @@ public class AssrtSubtitleProvider : ISubtitleProvider
         }
 
         _logger.LogInformation("JEV picked subtitle {Choice} with confidence {Confidence}", answer.Choice, answer.Confidence ?? 0d);
-        return JevRanker.Order(entries, answer.Probabilities, answer.Choice, year);
+        return JevRanker.Order(entries, answer.Probabilities, answer.Choice, year, BuildPreferredLanguageList(request));
     }
 
     /// <inheritdoc />
@@ -495,43 +465,8 @@ public class AssrtSubtitleProvider : ISubtitleProvider
 
     private static string? ResolveLanguage(AssrtLanguageInfo? languageInfo, IReadOnlyList<string> preferredLanguages, string? fallback)
     {
-        var candidates = new List<string>();
-
-        if (languageInfo?.LangList is not null)
-        {
-            foreach (var lang in languageInfo.LangList.Where(kv => kv.Value))
-            {
-                if (LanguageKeyMap.TryGetValue(lang.Key, out var mapped))
-                {
-                    candidates.Add(mapped);
-                }
-            }
-        }
-
-        // Try to guess from description text.
-        if (!string.IsNullOrWhiteSpace(languageInfo?.Description))
-        {
-            var desc = languageInfo.Description.ToLowerInvariant();
-            if (desc.Contains("英"))
-            {
-                candidates.Add("eng");
-            }
-
-            if (desc.Contains("中") || desc.Contains("简") || desc.Contains("繁"))
-            {
-                candidates.Add("zho");
-            }
-
-            if (desc.Contains("日"))
-            {
-                candidates.Add("jpn");
-            }
-
-            if (desc.Contains("韩"))
-            {
-                candidates.Add("kor");
-            }
-        }
+        // 语言识别统一走 AssrtLanguage，与搜索排序（JevRanker.Order）、下载打分共用同一套规则
+        var candidates = AssrtLanguage.FromInfo(languageInfo);
 
         foreach (var preferred in preferredLanguages)
         {
@@ -660,11 +595,12 @@ public class AssrtSubtitleProvider : ISubtitleProvider
 
         if (preferredLanguages.Count > 0)
         {
-            if (TryGuessLanguageFromFileName(file.FileName) is { } guessed &&
-                preferredLanguages.Any(l => string.Equals(l, guessed, StringComparison.OrdinalIgnoreCase)))
+            var languages = AssrtLanguage.FromFileName(file.FileName);
+            var languageBonus = ScoreLanguages(languages, preferredLanguages, 30, 30, 10);
+            if (languageBonus > 0)
             {
-                _logger.LogInformation("File {FileName} TryGuessLanguageFromFileName contains preferred language {Language}, increasing score.", name, guessed);
-                score += 30;
+                _logger.LogInformation("File {FileName} contains languages [{Languages}], increasing score by {Bonus}.", name, string.Join(", ", languages), languageBonus);
+                score += languageBonus;
             }
             // 文件名中有搜索过的索引   Regex.IsMatch(lowered, @"(?<![a-z])chs|chinese|zh|sc|tc", RegexOptions.IgnoreCase)
             if (request?.IndexNumber is int index && Regex.IsMatch(name, index.ToString("D2") + @"(?![a-zA-Z0-9])", RegexOptions.IgnoreCase))
@@ -691,6 +627,43 @@ public class AssrtSubtitleProvider : ISubtitleProvider
         }
         _logger.LogInformation("File {FileName} scored {Score} for subtitle selection.", name, score);
         return score;
+    }
+
+    /// <summary>
+    /// 语言加分：命中喜好语言加 <paramref name="preferredBonus"/>；pre 含 zho 且文件是简中再加
+    /// <paramref name="zhoBonus"/>（简中保证）；两者都满足且同时含 eng（中英双语）再加
+    /// <paramref name="bilingualBonus"/>（比单纯简中略高一丢丢）。
+    /// </summary>
+    private static int ScoreLanguages(
+        IReadOnlyCollection<string> languages,
+        IReadOnlyList<string> preferredLanguages,
+        int preferredBonus,
+        int zhoBonus,
+        int bilingualBonus)
+    {
+        if (preferredLanguages.Count == 0 || languages.Count == 0)
+        {
+            return 0;
+        }
+
+        var bonus = 0;
+        if (languages.Any(l => preferredLanguages.Any(p => string.Equals(p, l, StringComparison.OrdinalIgnoreCase))))
+        {
+            bonus += preferredBonus;
+        }
+
+        var zhoPreferred = preferredLanguages.Any(p => string.Equals(p, "zho", StringComparison.OrdinalIgnoreCase));
+        if (zhoPreferred && languages.Contains("zho"))
+        {
+            bonus += zhoBonus;
+        }
+
+        if (zhoPreferred && languages.Contains("zho") && languages.Contains("eng"))
+        {
+            bonus += bilingualBonus;
+        }
+
+        return bonus;
     }
 
     private static string? TryGuessLanguageFromFileName(string? name)
@@ -755,12 +728,9 @@ public class AssrtSubtitleProvider : ISubtitleProvider
 
         if (preferredLanguages.Count > 0)
         {
-            // 文件名中有喜好语言
-            if (TryGuessLanguageFromFileName(name) is { } guessed &&
-                preferredLanguages.Any(l => string.Equals(l, guessed, StringComparison.OrdinalIgnoreCase)))
-            {
-                score += 2;
-            }
+            // 文件名中的语言：命中喜好 +2，pre 含 zho 且是简中 +2（简中保证），中英双语再 +1
+            score += ScoreLanguages(AssrtLanguage.FromFileName(name), preferredLanguages, 2, 2, 1);
+
             // 文件名中有搜索过的索引
             if(requestIndex != null && (name.Contains($"{requestIndex.Value:D2}", StringComparison.OrdinalIgnoreCase) || name.Contains($"{requestIndex.Value:D2}", StringComparison.OrdinalIgnoreCase)))
             {

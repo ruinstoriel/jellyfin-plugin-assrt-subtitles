@@ -190,4 +190,107 @@ public class JevRankerTests
         Assert.Equal(int.MaxValue, JevRanker.UploadYearDistance(new AssrtSubtitleEntry { UploadTime = "ab" }, 2011));
         Assert.Equal(4, JevRanker.UploadYearDistance(new AssrtSubtitleEntry { UploadTime = "2015-06-01 00:00:00" }, 2011));
     }
+
+    [Fact]
+    public void Order_PutsJevTopPickFirst_EvenWhenItIsNotPreferredLanguage()
+    {
+        var entries = new[]
+        {
+            new AssrtSubtitleEntry { Id = 1, FileName = "Movie.2012.eng.srt", UploadTime = "2024-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 2, FileName = "Movie.2012.chs.srt", UploadTime = "2011-01-01 00:00:00" }
+        };
+        var probabilities = new Dictionary<string, double> { ["1"] = 0.9, ["2"] = 0.1 };
+
+        var ordered = JevRanker.Order(entries, probabilities, "1", 2011, new[] { "zho" });
+
+        // JEV 的最优无条件第一，哪怕它是英文单语
+        Assert.Equal(new[] { 1, 2 }, ordered.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void Order_PromotesBilingualZhoEng_AfterJevTopPick()
+    {
+        var entries = new[]
+        {
+            new AssrtSubtitleEntry { Id = 1, FileName = "Movie.eng.srt", UploadTime = "2024-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 2, FileName = "Movie.chs.srt", UploadTime = "2023-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 3, FileName = "Movie.chs&eng.srt", UploadTime = "2022-01-01 00:00:00" }
+        };
+        var probabilities = new Dictionary<string, double> { ["1"] = 0.9, ["2"] = 0.5, ["3"] = 0.1 };
+
+        var ordered = JevRanker.Order(entries, probabilities, "1", 2011, new[] { "zho" });
+
+        // 第一位是 JEV 最优；之后才轮到语言层：双语 > 单语简中；概率只在同一层内起作用
+        Assert.Equal(new[] { 1, 3, 2 }, ordered.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void Order_AppliesLanguageTiers_WhenJevIsUnavailable()
+    {
+        var entries = new[]
+        {
+            new AssrtSubtitleEntry { Id = 1, FileName = "Movie.chs.srt", UploadTime = "2011-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 2, FileName = "Movie.chs&eng.srt", UploadTime = "2024-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 3, FileName = "Movie.eng.srt", UploadTime = "2011-01-01 00:00:00" }
+        };
+
+        var ordered = JevRanker.Order(entries, null, null, 2011, new[] { "zho" });
+
+        // 没有 JEV 时语言层直接生效：双语 > 简中 > 不含简中
+        Assert.Equal(new[] { 2, 1, 3 }, ordered.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void Order_DoesNotPromoteBilingual_WhenZhoIsNotPreferred()
+    {
+        var entries = new[]
+        {
+            new AssrtSubtitleEntry { Id = 1, FileName = "Movie.chs&eng.srt", UploadTime = "2024-01-01 00:00:00" },
+            new AssrtSubtitleEntry { Id = 2, FileName = "Movie.eng.srt", UploadTime = "2011-01-01 00:00:00" }
+        };
+        var probabilities = new Dictionary<string, double> { ["1"] = 0.2, ["2"] = 0.9 };
+
+        var ordered = JevRanker.Order(entries, probabilities, "2", 2011, new[] { "eng" });
+
+        // pre 不是 zho 时不给双语加成：JEV 最优第一，其余按概率
+        Assert.Equal(new[] { 2, 1 }, ordered.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void Order_UsesLangList_WhenFileNameHasNoLanguageMarker()
+    {
+        var entries = new[]
+        {
+            new AssrtSubtitleEntry
+            {
+                Id = 1,
+                FileName = "Movie.srt",
+                LanguageInfo = new AssrtLanguageInfo { LangList = new Dictionary<string, bool> { ["langeng"] = true } },
+                UploadTime = "2024-01-01 00:00:00"
+            },
+            new AssrtSubtitleEntry
+            {
+                Id = 2,
+                FileName = "Movie.srt",
+                LanguageInfo = new AssrtLanguageInfo { LangList = new Dictionary<string, bool> { ["langchi"] = true } },
+                UploadTime = "2023-01-01 00:00:00"
+            },
+            new AssrtSubtitleEntry
+            {
+                Id = 3,
+                FileName = "Movie.srt",
+                LanguageInfo = new AssrtLanguageInfo
+                {
+                    LangList = new Dictionary<string, bool> { ["langchi"] = true, ["langeng"] = true }
+                },
+                UploadTime = "2022-01-01 00:00:00"
+            }
+        };
+        var probabilities = new Dictionary<string, double> { ["1"] = 0.9, ["2"] = 0.5, ["3"] = 0.1 };
+
+        var ordered = JevRanker.Order(entries, probabilities, null, 2011, new[] { "zho" });
+
+        // 文件名没有语言标记时靠 langlist 判定；choice 为空则取概率最高者当第一
+        Assert.Equal(new[] { 1, 3, 2 }, ordered.Select(e => e.Id));
+    }
 }

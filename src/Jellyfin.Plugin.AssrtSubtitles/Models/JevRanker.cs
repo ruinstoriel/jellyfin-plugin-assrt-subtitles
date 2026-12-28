@@ -143,16 +143,35 @@ public static class JevRanker
     }
 
     /// <summary>
-    /// Orders candidates by JEV probability (descending). Options the model did not score keep their relative
-    /// upload-time ordering. When probabilities are unavailable the model's explicit <paramref name="choice"/> wins.
+    /// Orders candidates in layers:
+    /// 1. JEV 的最优选择（<paramref name="choice"/>；缺失时取概率最高者）**无条件排第一**，模型只负责这一位；
+    /// 2. 其余条目先看语言：命中喜好语言（默认简中）的保证在前；
+    /// 3. 同为喜好语言时，中英双语（zho + eng，且 pre 含 zho）再优先；
+    /// 4. 同一层内才由 JEV 概率决定先后，最后按上传年份接近度与 id 打破平局。
+    /// 未传 <paramref name="preferredLanguages"/>（或为空）时语言键全部相等，退化为 JEV 优先 + 年份排序。
     /// </summary>
     public static IReadOnlyList<AssrtSubtitleEntry> Order(
         IReadOnlyList<AssrtSubtitleEntry> entries,
         IReadOnlyDictionary<string, double>? probabilities,
         string? choice,
-        int year)
+        int year,
+        IReadOnlyList<string>? preferredLanguages = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
+
+        var preferred = preferredLanguages ?? Array.Empty<string>();
+        var zhoPreferred = preferred.Any(p => string.Equals(p, "zho", StringComparison.OrdinalIgnoreCase));
+
+        // JEV 的最优：显式 choice 优先，没有 choice 时取概率最高的那个
+        var topKey = choice;
+        if (topKey is null && probabilities is { Count: > 0 })
+        {
+            topKey = probabilities
+                .OrderByDescending(pair => pair.Value)
+                .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+                .FirstOrDefault()
+                .Key;
+        }
 
         double Score(AssrtSubtitleEntry entry)
         {
@@ -165,10 +184,39 @@ public static class JevRanker
             return string.Equals(choice, key, StringComparison.Ordinal) ? 1d : 0d;
         }
 
+        // 是否命中喜好语言 / 是否“简中保证 + 含 eng”的中英双语
+        (bool Hits, bool Bilingual) LanguageKeys(AssrtSubtitleEntry entry)
+        {
+            if (preferred.Count == 0)
+            {
+                return (false, false);
+            }
+
+            var languages = AssrtLanguage.OfEntry(entry);
+            var hits = languages.Any(l => preferred.Any(p => string.Equals(p, l, StringComparison.OrdinalIgnoreCase)));
+            var bilingual = hits && zhoPreferred && languages.Contains("zho") && languages.Contains("eng");
+            return (hits, bilingual);
+        }
+
+        bool IsJevTop(AssrtSubtitleEntry entry)
+            => topKey is not null && string.Equals(topKey, BuildCandidateKey(entry), StringComparison.Ordinal);
+
         return entries
-            .OrderByDescending(Score)
-            .ThenBy(entry => UploadYearDistance(entry, year))
-            .ThenBy(entry => entry.Id)
+            .Select(entry => new
+            {
+                Entry = entry,
+                JevTop = IsJevTop(entry),
+                Keys = LanguageKeys(entry),
+                Score = Score(entry),
+                Year = UploadYearDistance(entry, year)
+            })
+            .OrderByDescending(item => item.JevTop)
+            .ThenByDescending(item => item.Keys.Hits)
+            .ThenByDescending(item => item.Keys.Bilingual)
+            .ThenByDescending(item => item.Score)
+            .ThenBy(item => item.Year)
+            .ThenBy(item => item.Entry.Id)
+            .Select(item => item.Entry)
             .ToList();
     }
 
