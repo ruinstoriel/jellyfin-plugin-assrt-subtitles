@@ -8,6 +8,13 @@
     "category": "Subtitles",
     "versions": [
       {
+        "version": "0.1.14.24",
+        "changelog": "发布 0.1.14.24",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/ruinstoriel/jellyfin-plugin-assrt-subtitles/releases/download/0.1.14.24/assrt-subtitles-plugin.zip",
+        "checksum": "AD52D9DDB4B9E3AE5821288C159D5B36"
+      },
+      {
         "version": "0.1.14.23",
         "changelog": "发布 0.1.14.23",
         "targetAbi": "10.11.0.0",
