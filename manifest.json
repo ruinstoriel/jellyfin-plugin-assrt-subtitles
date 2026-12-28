@@ -1,12 +1,19 @@
 [
   {
     "guid": "6c94cceb-4ebc-4d5c-bbb6-2d1c9d0c2e40",
-    "name": "Jellyfin.Plugin.AssrtSubtitles",
+    "name": "Assrt Subtitles",
     "description": "伪射手网（Assrt.net）字幕刮削插件。https://github.com/AssrtOSS/jellyfin-plugin-assrt-subtitles",
     "overview": "",
     "owner": "AssrtOSS",
     "category": "Subtitles",
     "versions": [
+      {
+        "version": "0.1.14.25",
+        "changelog": "发布 0.1.14.25",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/ruinstoriel/jellyfin-plugin-assrt-subtitles/releases/download/0.1.14.25/assrt-subtitles-plugin.zip",
+        "checksum": "A886387972921F95484099A953A7ECD9"
+      },
       {
         "version": "0.1.14.24",
         "changelog": "发布 0.1.14.24",
